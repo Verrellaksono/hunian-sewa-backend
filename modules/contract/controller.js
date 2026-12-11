@@ -1,9 +1,11 @@
 const { pool, withTransaction } = require('../../db');
 const ApiError = require('../../utils/ApiError');
-const { addMonths, formatRupiah, formatWIB } = require('../../utils/datetime');
+const parseId = require('../../utils/parseId');
+const { addMonths, addDays, formatRupiah, formatWIB } = require('../../utils/datetime');
+const { escapeLike } = require('../../utils/sql');
 const { releaseRoom } = require('../../utils/room-status');
 const { paginated } = require('../../utils/pagination');
-const { issueInvoice } = require('../billing/controller');
+const { issueInvoice } = require('../billing/invoice');
 
 // Kolom kontrak, ditambah kamar & penyewa (dipakai ulang beberapa endpoint)
 const CONTRACT_SELECT = `
@@ -16,27 +18,6 @@ const CONTRACT_SELECT = `
 
 // Status kontrak yang sah untuk filter daftar
 const CONTRACT_STATUSES = ['pending', 'active', 'completed', 'terminated', 'cancelled'];
-
-// Amankan karakter khusus LIKE agar pencarian memakai teks apa adanya
-function escapeLike(value) {
-  return value.replace(/[\\%_]/g, (ch) => '\\' + ch);
-}
-
-// Geser tanggal 'YYYY-MM-DD' n hari 
-function addDays(dateStr, n) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d) + n * 86400000);
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
-}
-
-// Validasi ID numerik positif dari body
-function parseId(value, label) {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n <= 0) {
-    throw new ApiError(400, `${label} tidak valid.`);
-  }
-  return n;
-}
 
 // Validasi tanggal 'YYYY-MM-DD'
 function parseDate(value, label) {

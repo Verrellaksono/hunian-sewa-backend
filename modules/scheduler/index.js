@@ -1,6 +1,6 @@
 const cron = require('node-cron');
 
-const { runDailyBilling, expirePayments } = require('../billing/controller');
+const { runDailyBilling, expirePayments } = require('../billing/jobs');
 
 // Mulai semua job berkala
 function startSchedulers() {

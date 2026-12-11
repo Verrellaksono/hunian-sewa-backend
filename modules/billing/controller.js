@@ -3,11 +3,12 @@ const crypto = require('crypto');
 const { pool, withTransaction } = require('../../db');
 const config = require('../../config');
 const ApiError = require('../../utils/ApiError');
+const parseId = require('../../utils/parseId');
 const { paginated } = require('../../utils/pagination');
 const { createSnapTransaction } = require('../../utils/midtrans');
 
-const { addMonths, addDays, todayWIB, formatRupiah, formatWIB } = require('../../utils/datetime');
-const { occupyRoom, releaseRoom } = require('../../utils/room-status');
+const { addMonths, formatRupiah, formatWIB } = require('../../utils/datetime');
+const { occupyRoom } = require('../../utils/room-status');
 
 // Kolom invoice, ditambah kamar & penyewa (dipakai ulang list & detail)
 const INVOICE_SELECT = `
@@ -38,15 +39,6 @@ const PAYMENT_SELECT = `
 
 // Status payment yang diperbolehkan sebagai filter
 const PAYMENT_STATUSES = ['pending', 'settlement', 'expire', 'deny', 'failure', 'cancel'];
-
-// Validasi ID numerik
-function parseId(value, label) {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n <= 0) {
-    throw new ApiError(400, `${label} tidak valid.`);
-  }
-  return n;
-}
 
 // Tambah field terformat rupiah dan waktu WIB untuk tampilan
 function formatInvoiceRow(row) {
@@ -92,7 +84,7 @@ async function list(req, res, next) {
     }
     // Filter periode tagihan, format YYYY-MM
     if (req.query.periode !== undefined) {
-      if (!/^\d{4}-\d{2}$/.test(req.query.periode)) {
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(req.query.periode)) {
         throw new ApiError(400, 'Filter periode harus format YYYY-MM.');
       }
       params.push(req.query.periode);
@@ -389,7 +381,7 @@ async function rekap(req, res, next) {
 
     // Filter periode sewa, format YYYY-MM
     if (req.query.periode !== undefined) {
-      if (!/^\d{4}-\d{2}$/.test(req.query.periode)) {
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(req.query.periode)) {
         throw new ApiError(400, 'Filter periode harus format YYYY-MM.');
       }
       params.push(req.query.periode);
@@ -421,58 +413,6 @@ async function rekap(req, res, next) {
     res.status(200).json({ success: true, ...paginated(rows.map(formatPaymentRow), total, req.pagination) });
   } catch (err) {
     next(err);
-  }
-}
-
-// Terbitkan SATU invoice bulanan untuk kontrak
-async function issueInvoice(contract, client) {
-  if (!client) throw new Error('issueInvoice wajib dipanggil dalam transaksi (param client).');
-  const periodStart = contract.next_due_date;
-  if (!periodStart || !contract.monthly_rate) {
-    throw new ApiError(500, 'Data kontrak tidak lengkap untuk penerbitan invoice.');
-  }
-
-  // Jangan melewati end_date (kontrak rolling tanpa end_date = boleh terus)
-  if (contract.end_date && periodStart > contract.end_date) return null;
-
-  // Validasi Tidak ada invoice belum lunas
-  const open = await client.query(
-    `SELECT id FROM invoices WHERE contract_id = $1 AND status IN ('unpaid', 'pending') LIMIT 1`,
-    [contract.id]
-  );
-  if (open.rows.length > 0) return null;
-
-  // Nomor urut invoice kontrak ini 
-  const { rows: seqRows } = await client.query(
-    `SELECT count(*)::int AS n FROM invoices WHERE contract_id = $1`,
-    [contract.id]
-  );
-  const seq = seqRows[0].n + 1;
-  const periodEnd = addDays(addMonths(periodStart, 1), -1);
-  const ym = periodStart.slice(0, 7).replace('-', '');
-  const invoiceNumber = `INV-${ym}-${contract.id}-${seq}`;
-
-  try {
-    const inv = (await client.query(
-      `INSERT INTO invoices (invoice_number, contract_id, period_start, period_end, due_date, amount)
-       VALUES ($1, $2, $3, $4, $3, $5)
-       RETURNING id, invoice_number, contract_id, period_start, period_end, due_date,
-                 amount, status, issued_at`,
-      [invoiceNumber, contract.id, periodStart, periodEnd, Number(contract.monthly_rate)]
-    )).rows[0];
-
-    // Item invoice: sewa bulanan
-    await client.query(
-      `INSERT INTO invoice_items (invoice_id, item_type, description, quantity, unit_price, subtotal)
-       VALUES ($1, 'rent', $2, 1, $3, $3)`,
-      [inv.id, `Sewa kamar periode ${periodStart} s/d ${periodEnd}`, inv.amount]
-    );
-
-    return inv;
-  } catch (err) {
-    // (contract_id, period_start) atau invoice_number sudah ada, anggap sudah terbit
-    if (err.code === '23505') return null;
-    throw err;
   }
 }
 
@@ -535,121 +475,4 @@ async function settlePayment({ paymentId, paymentType, transactionId, payload },
   return { applied: true };
 }
 
-// Job harian: tutup kontrak berakhir dan terbitkan invoice periodik; gagal satu kontrak hanya dicatat log
-async function runDailyBilling() {
-  const today = todayWIB();
-  const batasTerbit = addDays(today, 7);
-  let issued = 0;
-  let completedCount = 0;
-
-  // Kontrak active dengan end_date sudah lewat dan tanpa invoice terbuka: completed, kamar dibebaskan
-  const finished = (await pool.query(
-    `SELECT c.id, c.room_id
-     FROM tenancy_contracts c
-     WHERE c.status = 'active' AND c.end_date IS NOT NULL AND c.end_date < $1
-       AND NOT EXISTS (
-         SELECT 1 FROM invoices i WHERE i.contract_id = c.id AND i.status IN ('unpaid', 'pending')
-       )
-     ORDER BY c.id`,
-    [today]
-  )).rows;
-  for (const row of finished) {
-    try {
-      await withTransaction(async (client) => {
-        // Kunci kontrak: status bisa berubah sejak pengecekan awal
-        const c = (await client.query(
-          `SELECT id, room_id, status FROM tenancy_contracts WHERE id = $1 FOR UPDATE`,
-          [row.id]
-        )).rows[0];
-        if (!c || c.status !== 'active') return;
-        const open = await client.query(
-          `SELECT 1 FROM invoices WHERE contract_id = $1 AND status IN ('unpaid', 'pending') LIMIT 1`,
-          [c.id]
-        );
-        if (open.rows.length > 0) return;
-        await client.query(
-          `UPDATE tenancy_contracts SET status = 'completed', updated_at = now() WHERE id = $1`,
-          [c.id]
-        );
-        await releaseRoom(client, c.room_id);
-        completedCount += 1;
-      });
-    } catch (err) {
-      console.error(`[job-harian] gagal menutup kontrak #${row.id}:`, err.message);
-    }
-  }
-
-  // Kontrak active tanpa invoice terbuka: terbitkan invoice bila next_due_date sampai tujuh hari, tidak melewati end_date
-  const due = (await pool.query(
-    `SELECT id, monthly_rate, next_due_date, end_date
-     FROM tenancy_contracts
-     WHERE status = 'active' AND next_due_date IS NOT NULL AND next_due_date <= $1
-       AND (end_date IS NULL OR next_due_date <= end_date)
-       AND NOT EXISTS (
-         SELECT 1 FROM invoices i WHERE i.contract_id = tenancy_contracts.id AND i.status IN ('unpaid', 'pending')
-       )
-     ORDER BY id`,
-    [batasTerbit]
-  )).rows;
-  for (const row of due) {
-    try {
-      await withTransaction(async (client) => {
-        // Kunci kontrak: status bisa berubah sejak pengecekan awal
-        const c = (await client.query(
-          `SELECT id, monthly_rate, next_due_date, end_date, status FROM tenancy_contracts WHERE id = $1 FOR UPDATE`,
-          [row.id]
-        )).rows[0];
-        if (!c || c.status !== 'active' || !c.next_due_date) return;
-        if (c.end_date && c.next_due_date > c.end_date) return;
-        const inv = await issueInvoice(c, client);
-        if (inv) issued += 1;
-      });
-    } catch (err) {
-      console.error(`[job-harian] gagal menerbitkan invoice kontrak #${row.id}:`, err.message);
-    }
-  }
-
-  return { issued, completed: completedCount };
-}
-
-// Job 15 menit: payment pending yang kedaluwarsa jadi expire, invoice kembali unpaid
-async function expirePayments() {
-  let expired = 0;
-
-  const stale = (await pool.query(
-    `SELECT id FROM payments WHERE status = 'pending' AND expires_at <= now() ORDER BY id`
-  )).rows;
-  for (const row of stale) {
-    try {
-      await withTransaction(async (client) => {
-        // Kunci payment: status bisa berubah sejak pengecekan awal
-        const p = (await client.query(
-          `SELECT id, invoice_id, status FROM payments WHERE id = $1 FOR UPDATE`,
-          [row.id]
-        )).rows[0];
-        if (!p || p.status !== 'pending') return;
-        await client.query(
-          `UPDATE payments SET status = 'expire', updated_at = now() WHERE id = $1`,
-          [p.id]
-        );
-        // Invoice kembali unpaid hanya bila statusnya masih pending dan tidak ada payment hidup lain
-        await client.query(
-          `UPDATE invoices SET status = 'unpaid'
-           WHERE id = $1 AND status = 'pending'
-             AND NOT EXISTS (
-               SELECT 1 FROM payments
-               WHERE invoice_id = $1 AND status = 'pending' AND expires_at > now()
-             )`,
-          [p.invoice_id]
-        );
-        expired += 1;
-      });
-    } catch (err) {
-      console.error(`[job-kedaluwarsa] gagal mengexpirkan payment #${row.id}:`, err.message);
-    }
-  }
-
-  return { expired };
-}
-
-module.exports = { list, getById, pay, handlePayment, mapTransactionStatus, rekap, issueInvoice, runDailyBilling, expirePayments };
+module.exports = { list, getById, pay, handlePayment, mapTransactionStatus, rekap };
