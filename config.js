@@ -2,6 +2,17 @@ require('dotenv').config();
 
 const path = require('path');
 
+const devJwtSecret = 'dev-only-secret-ganti-di-produksi';
+const jwtSecret = process.env.JWT_SECRET || devJwtSecret;
+
+// Produksi wajib memakai secret eksplisit, bukan nilai contoh pengembangan
+if (process.env.NODE_ENV === 'production') {
+  const placeholder = 'ganti-dengan-string-acak-panjang';
+  if (!process.env.JWT_SECRET || jwtSecret === devJwtSecret || jwtSecret === placeholder) {
+    throw new Error('JWT_SECRET wajib diatur dengan nilai acak sebelum menjalankan server di production.');
+  }
+}
+
 module.exports = {
   port: parseInt(process.env.PORT || '3000', 10),
   // Origin frontend untuk redirect balik setelah pembayaran Midtrans
@@ -14,7 +25,7 @@ module.exports = {
     database: process.env.DB_NAME || 'hunian_sewa',
   },
   jwt: {
-    secret: process.env.JWT_SECRET || 'dev-only-secret-ganti-di-produksi',
+    secret: jwtSecret,
     expiresIn: '2h', // token berumur 2 jam
   },
   midtrans: {
