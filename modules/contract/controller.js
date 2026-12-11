@@ -1,7 +1,7 @@
 const { pool, withTransaction } = require('../../db');
 const ApiError = require('../../utils/ApiError');
 const parseId = require('../../utils/parseId');
-const { addMonths, addDays, formatRupiah, formatWIB } = require('../../utils/datetime');
+const { todayWIB, addMonths, addDays, formatRupiah, formatWIB } = require('../../utils/datetime');
 const { escapeLike } = require('../../utils/sql');
 const { releaseRoom } = require('../../utils/room-status');
 const { paginated } = require('../../utils/pagination');
@@ -47,6 +47,9 @@ async function create(req, res, next) {
 
     // Validasi Tanggal
     const startDate = parseDate(start_date, 'Tanggal mulai');
+    if (startDate < todayWIB()) {
+      throw new ApiError(400, 'Tanggal mulai kontrak tidak boleh sebelum hari ini.');
+    }
     // Durasi sewa (bulan); kosong/null = rolling tanpa batas waktu
     let endDate = null;
     if (duration_months !== undefined && duration_months !== null && duration_months !== '') {
