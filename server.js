@@ -5,6 +5,8 @@ const morgan = require('morgan');
 const cors = require('cors');
 
 const config = require('./config');
+const ApiError = require('./utils/ApiError');
+const { mapPgError } = require('./utils/pgError');
 const app = express();
 const PORT = config.port;
 const billingRoutes = require('./modules/billing/routes');
@@ -58,11 +60,27 @@ app.use((req, res) => {
 
 // --- Error handler terpusat ---
 app.use((err, req, res, next) => {
-  console.error('Unhandled Error:', err);
-  res.status(err.status || 500).json({
-    success: false,
-    pesan: err.message || 'Terjadi kesalahan internal pada server.',
-  });
+  const pgError = err instanceof ApiError ? null : mapPgError(err);
+  const isJsonSyntax = err instanceof SyntaxError && err.status === 400 && 'body' in err;
+  const clientStatus = Number(err.status || err.statusCode);
+
+  let status = 500;
+  let pesan = 'Terjadi kesalahan internal pada server.';
+  if (err instanceof ApiError) {
+    status = err.status;
+    pesan = err.message;
+  } else if (pgError) {
+    status = pgError.status;
+    pesan = pgError.message;
+  } else if (isJsonSyntax || (clientStatus >= 400 && clientStatus < 500)) {
+    status = isJsonSyntax ? 400 : clientStatus;
+    pesan = isJsonSyntax ? 'Body JSON tidak valid.' : 'Permintaan tidak valid.';
+  }
+
+  // Detail internal hanya masuk log server, tidak dikirim ke klien
+  if (status >= 500) console.error('Unhandled Error:', err);
+
+  res.status(status).json({ success: false, pesan });
 });
 
 app.listen(PORT, () => {
