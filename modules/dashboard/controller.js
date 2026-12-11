@@ -166,6 +166,7 @@ async function caretakerSummary() {
 
 // Ringkasan owner: okupansi, rekap invoice dan pembayaran
 async function ownerSummary() {
+  const periode = todayWIB().slice(0, 7);
   const occ = await occupancy();
   const open = (await pool.query(
     `SELECT count(*)::int AS n, COALESCE(sum(amount), 0)::bigint AS amount
@@ -174,7 +175,8 @@ async function ownerSummary() {
   const paidThisMonth = (await pool.query(
     `SELECT count(*)::int AS n, COALESCE(sum(gross_amount), 0)::bigint AS amount
      FROM payments WHERE status = 'settlement'
-       AND paid_at >= date_trunc('month', now())`
+       AND paid_at >= ($1::date AT TIME ZONE 'Asia/Jakarta')`,
+    [`${periode}-01`]
   )).rows[0];
   const contracts = (await pool.query(
     `SELECT count(*) FILTER (WHERE status = 'active')::int AS active,
@@ -187,8 +189,9 @@ async function ownerSummary() {
             count(*) FILTER (WHERE status = 'unpaid')::int AS unpaid,
             count(*) FILTER (WHERE status = 'pending')::int AS pending
      FROM invoices
-     WHERE date_trunc('month', period_start) = date_trunc('month', now())
-       AND status IN ('paid', 'unpaid', 'pending')`
+     WHERE to_char(period_start, 'YYYY-MM') = $1
+       AND status IN ('paid', 'unpaid', 'pending')`,
+    [periode]
   )).rows[0];
   const totalCount = Number(currentPeriod.total);
   const paidCount = Number(currentPeriod.paid);
