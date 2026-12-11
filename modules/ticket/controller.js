@@ -4,16 +4,24 @@ const path = require('path');
 const { pool } = require('../../db');
 const config = require('../../config');
 const ApiError = require('../../utils/ApiError');
+const parseId = require('../../utils/parseId');
+const { escapeLike } = require('../../utils/sql');
 const { finalizePhotoUpload } = require('../../utils/photo');
 const { paginated } = require('../../utils/pagination');
 
 // Daftar kategori tetap tiket Kerusakan
 const CATEGORIES = ['Listrik', 'Air', 'Internet', 'AC', 'Furnitur', 'Kebersihan', 'Lainnya'];
 
-// Amankan karakter khusus LIKE agar pencarian memakai teks apa adanya
-function escapeLike(value) {
-  return value.replace(/[\\%_]/g, (ch) => '\\' + ch);
-}
+// Kolom tiket, kamar, penyewa & wali
+const TICKET_SELECT = `
+  SELECT t.id, ('T-' || lpad(t.id::text, 4, '0')) AS ticket_number,
+         t.contract_id, t.category, t.description, t.photo_path, t.status,
+         t.technical_note, t.resolved_at, t.created_at, t.updated_at,
+         r.room_number, u.name AS tenant_name, c.tenant_id
+  FROM issue_tickets t
+  JOIN tenancy_contracts c ON c.id = t.contract_id
+  JOIN rooms r ON r.id = c.room_id
+  JOIN users u ON u.id = c.tenant_id`;
 
 // Buat tiket kerusakan
 async function create(req, res, next) {
@@ -52,14 +60,7 @@ async function create(req, res, next) {
       );
       // Nomor kamar via join tabel kontrak-kamar
       const ticket = (await pool.query(
-        `SELECT t.id, ('T-' || lpad(t.id::text, 4, '0')) AS ticket_number,
-                t.contract_id, t.category, t.description, t.photo_path, t.status,
-                t.technical_note, t.created_at, t.updated_at, r.room_number, u.name AS tenant_name
-         FROM issue_tickets t
-         JOIN tenancy_contracts c ON c.id = t.contract_id
-         JOIN rooms r ON r.id = c.room_id
-         JOIN users u ON u.id = c.tenant_id
-         WHERE t.id = $1`,
+        `${TICKET_SELECT} WHERE t.id = $1`,
         [rows[0].id]
       )).rows[0];
       res.status(201).json({ success: true, message: 'Tiket kerusakan berhasil dibuat.', data: ticket });
@@ -71,15 +72,6 @@ async function create(req, res, next) {
   } catch (err) {
     next(err);
   }
-}
-
-// Validasi ID numerik positif dari parameter URL
-function parseId(value, label) {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n <= 0) {
-    throw new ApiError(400, `${label} tidak valid.`);
-  }
-  return n;
 }
 
 // Perbarui status tiket oleh caretaker
@@ -122,40 +114,13 @@ async function updateStatus(req, res, next) {
 
     // Detail tiket terbaru, lengkap nomor kamar & penyewa via join
     const ticket = (await pool.query(
-      `SELECT t.id, ('T-' || lpad(t.id::text, 4, '0')) AS ticket_number,
-              t.contract_id, t.category, t.description, t.photo_path, t.status,
-              t.technical_note, t.resolved_at, t.created_at, t.updated_at, r.room_number, u.name AS tenant_name
-       FROM issue_tickets t
-       JOIN tenancy_contracts c ON c.id = t.contract_id
-       JOIN rooms r ON r.id = c.room_id
-       JOIN users u ON u.id = c.tenant_id
-       WHERE t.id = $1`,
+      `${TICKET_SELECT} WHERE t.id = $1`,
       [id]
     )).rows[0];
     res.status(200).json({ success: true, message: 'Status tiket berhasil diperbarui.', data: ticket });
   } catch (err) {
     next(err);
   }
-}
-
-// Kolom tiket, kamar, penyewa & wali
-const TICKET_SELECT = `
-  SELECT t.id, ('T-' || lpad(t.id::text, 4, '0')) AS ticket_number,
-         t.contract_id, t.category, t.description, t.photo_path, t.status,
-         t.technical_note, t.resolved_at, t.created_at, t.updated_at,
-         r.room_number, u.name AS tenant_name, c.tenant_id
-  FROM issue_tickets t
-  JOIN tenancy_contracts c ON c.id = t.contract_id
-  JOIN rooms r ON r.id = c.room_id
-  JOIN users u ON u.id = c.tenant_id`;
-
-// Validasi ID 
-function parseId(value, label) {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n <= 0) {
-    throw new ApiError(400, `${label} tidak valid.`);
-  }
-  return n;
 }
 
 // Ambil tiket — owner/caretaker bebas; hanya tenant pelapor; guardian TIDAK boleh melihat tiket

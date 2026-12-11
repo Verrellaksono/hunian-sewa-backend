@@ -1,5 +1,6 @@
 const { pool } = require('../../db');
 const ApiError = require('../../utils/ApiError');
+const parseId = require('../../utils/parseId');
 const { paginated } = require('../../utils/pagination');
 const { formatRupiah } = require('../../utils/datetime');
 
@@ -136,7 +137,7 @@ async function update(req, res, next) {
     // Query cari kamar
     const room = (await pool.query(
       `SELECT id, room_number, room_type, facilities, price, status FROM rooms WHERE id = $1 LIMIT 1`,
-      [req.params.id]
+      [parseId(req.params.id, 'ID kamar')]
     )).rows[0];
     // Validasi Kamar Ditemukan
     if (!room) throw new ApiError(404, 'Kamar tidak ditemukan.');
@@ -207,7 +208,7 @@ async function remove(req, res, next) {
     // Query cari kamar
     const room = (await pool.query(
       `SELECT id, room_number FROM rooms WHERE id = $1 LIMIT 1`,
-      [req.params.id]
+      [parseId(req.params.id, 'ID kamar')]
     )).rows[0];
     // Validasi Kamar Ditemukan
     if (!room) throw new ApiError(404, 'Kamar tidak ditemukan.');

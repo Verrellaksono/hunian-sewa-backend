@@ -1,5 +1,6 @@
 const { pool } = require('../../db');
 const ApiError = require('../../utils/ApiError');
+const parseId = require('../../utils/parseId');
 const { paginated } = require('../../utils/pagination');
 
 const VALID_CATEGORIES = ['urgent', 'routine', 'maintenance'];
@@ -98,7 +99,7 @@ async function update(req, res, next) {
     }
 
     // Query cari pengumuman
-    const existing = (await pool.query(`SELECT id FROM announcements WHERE id = $1 LIMIT 1`, [req.params.id])).rows[0];
+    const existing = (await pool.query(`SELECT id FROM announcements WHERE id = $1 LIMIT 1`, [parseId(req.params.id, 'ID pengumuman')])).rows[0];
     // Validasi Pengumuman Ditemukan
     if (!existing) throw new ApiError(404, 'Pengumuman tidak ditemukan.');
 
@@ -126,7 +127,7 @@ async function remove(req, res, next) {
     // Query hapus pengumuman
     const { rows } = await pool.query(
       `DELETE FROM announcements WHERE id = $1 RETURNING id, title`,
-      [req.params.id]
+      [parseId(req.params.id, 'ID pengumuman')]
     );
     // Validasi Pengumuman Ditemukan
     if (!rows[0]) throw new ApiError(404, 'Pengumuman tidak ditemukan.');

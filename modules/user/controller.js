@@ -1,29 +1,24 @@
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 
-const { pool, withTransaction } = require('../../db');
+const { pool } = require('../../db');
 const ApiError = require('../../utils/ApiError');
+const parseId = require('../../utils/parseId');
+const { escapeLike } = require('../../utils/sql');
 const { paginated } = require('../../utils/pagination');
 
 const VALID_ROLES = ['owner', 'caretaker', 'tenant', 'guardian'];
-
-// Amankan karakter khusus LIKE agar pencarian memakai teks apa adanya
-function escapeLike(value) {
-  return value.replace(/[\\%_]/g, (ch) => '\\' + ch);
-}
 
 // Lihat profil sendiri
 async function getMe(req, res, next) {
   try {
     // Query ambil profil dan info wali
-    const { rows } = await withTransaction((client) =>
-      client.query(
-        `SELECT u.id, u.name, u.email, u.phone, u.role, u.guardian_id, u.is_active, u.created_at,
-                g.name AS guardian_name, g.email AS guardian_email, g.phone AS guardian_phone
-         FROM users u LEFT JOIN users g ON g.id = u.guardian_id
-         WHERE u.id = $1 LIMIT 1`,
-        [req.user.id]
-      )
+    const { rows } = await pool.query(
+      `SELECT u.id, u.name, u.email, u.phone, u.role, u.guardian_id, u.is_active, u.created_at,
+              g.name AS guardian_name, g.email AS guardian_email, g.phone AS guardian_phone
+       FROM users u LEFT JOIN users g ON g.id = u.guardian_id
+       WHERE u.id = $1 LIMIT 1`,
+      [req.user.id]
     );
     res.status(200).json({ success: true, data: rows[0] });
   } catch (err) {
@@ -54,15 +49,13 @@ async function updateMe(req, res, next) {
     }
 
     // Query update profil
-    const updated = await withTransaction((client) =>
-      client.query(
-        `UPDATE users SET
-           name  = COALESCE($2::text, name),
-           phone = CASE WHEN $3::text IS NULL THEN phone ELSE $3::text END
-         WHERE id = $1
-         RETURNING id, name, email, phone, role, guardian_id, is_active, created_at`,
-        [req.user.id, name ? name.trim() : null, phone !== undefined && phone !== null ? String(phone).trim() : null]
-      )
+    const updated = await pool.query(
+      `UPDATE users SET
+         name  = COALESCE($2::text, name),
+         phone = CASE WHEN $3::text IS NULL THEN phone ELSE $3::text END
+       WHERE id = $1
+       RETURNING id, name, email, phone, role, guardian_id, is_active, created_at`,
+      [req.user.id, name ? name.trim() : null, phone !== undefined && phone !== null ? String(phone).trim() : null]
     );
     res.status(200).json({ success: true, message: 'Profil berhasil diperbarui.', data: updated.rows[0] });
   } catch (err) {
@@ -85,9 +78,7 @@ async function changeMyPassword(req, res, next) {
     }
 
     // Query ambil hash password lama
-    const { rows } = await withTransaction((client) =>
-      client.query(`SELECT password_hash FROM users WHERE id = $1`, [req.user.id])
-    );
+    const { rows } = await pool.query(`SELECT password_hash FROM users WHERE id = $1`, [req.user.id]);
     if (!rows[0]) throw new ApiError(404, 'Pengguna tidak ditemukan.');
 
     // Membandingkan password lama dengan password di database
@@ -96,9 +87,7 @@ async function changeMyPassword(req, res, next) {
 
     // Ubah password
     const hash = await bcrypt.hash(String(new_password), 10);
-    await withTransaction((client) =>
-      client.query(`UPDATE users SET password_hash = $2 WHERE id = $1`, [req.user.id, hash])
-    );
+    await pool.query(`UPDATE users SET password_hash = $2 WHERE id = $1`, [req.user.id, hash]);
 
     res.status(200).json({ success: true, message: 'Password berhasil diubah. Silakan login ulang dengan password baru.' });
   } catch (err) {
@@ -110,7 +99,7 @@ async function changeMyPassword(req, res, next) {
 async function registerAccount(req, res, next) {
   try {
     const { name, email, phone, role, guardian_id } = req.body || {};
-    const guardianId = guardian_id ? Number(guardian_id) : null;
+    const guardianId = guardian_id ? parseId(guardian_id, 'ID wali') : null;
 
     // Validasi Wajib Isi
     if (!name || !email || !phone || !role) {
@@ -241,7 +230,7 @@ async function findManageableAccount(req, id) {
   // Query cari akun target
   const target = (await pool.query(
     `SELECT id, name, email, phone, role, guardian_id, is_active, created_at FROM users WHERE id = $1 LIMIT 1`,
-    [id]
+    [parseId(id, 'ID akun')]
   )).rows[0];
   // Validasi Akun Ditemukan
   if (!target) throw new ApiError(404, 'Akun tidak ditemukan.');
@@ -329,7 +318,7 @@ async function updateUser(req, res, next) {
         throw new ApiError(400, 'Penautan wali hanya berlaku untuk akun tenant.');
       }
       if (guardian_id !== null && guardian_id !== '') {
-        const guardian = (await pool.query(`SELECT id, role FROM users WHERE id = $1 LIMIT 1`, [Number(guardian_id)])).rows[0];
+        const guardian = (await pool.query(`SELECT id, role FROM users WHERE id = $1 LIMIT 1`, [parseId(guardian_id, 'ID wali')])).rows[0];
         if (!guardian) throw new ApiError(400, 'Wali tidak ditemukan.');
         if (guardian.role !== 'guardian') throw new ApiError(400, 'Penautan wali hanya boleh merujuk akun dengan peran guardian.');
         guardianId = guardian.id;
