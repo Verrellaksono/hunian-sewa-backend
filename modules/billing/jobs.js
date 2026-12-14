@@ -3,12 +3,78 @@ const { addDays, todayWIB } = require('../../utils/datetime');
 const { releaseRoom } = require('../../utils/room-status');
 const { issueInvoice } = require('./invoice');
 
-// Job harian: tutup kontrak berakhir dan terbitkan invoice periodik; gagal satu kontrak hanya dicatat log
+// Batas hari toleransi keterlambatan sebelum kontrak aktif diakhiri otomatis
+function getOverdueTerminateDays() {
+  const raw = Number(process.env.OVERDUE_TERMINATE_DAYS);
+  return Number.isInteger(raw) && raw > 0 ? raw : 10;
+}
+
+// Job harian: akhiri kontrak menunggak, tutup kontrak berakhir, dan terbitkan invoice periodik
 async function runDailyBilling() {
   const today = todayWIB();
   const batasTerbit = addDays(today, 7);
+  const overdueDays = getOverdueTerminateDays();
+  const batasTelat = addDays(today, -overdueDays);
   let issued = 0;
   let completedCount = 0;
+  let terminatedCount = 0;
+
+  // Kontrak active dengan invoice terbuka lewat batas hari dan tanpa payment hidup: terminated
+  const overdue = (await pool.query(
+    `SELECT c.id, c.room_id
+     FROM tenancy_contracts c
+     WHERE c.status = 'active'
+       AND EXISTS (
+         SELECT 1 FROM invoices i
+         WHERE i.contract_id = c.id AND i.status IN ('unpaid', 'pending') AND i.due_date < $1
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM payments p
+         JOIN invoices i ON i.id = p.invoice_id
+         WHERE i.contract_id = c.id AND p.status = 'pending' AND p.expires_at > now()
+       )
+     ORDER BY c.id`,
+    [batasTelat]
+  )).rows;
+  for (const row of overdue) {
+    try {
+      await withTransaction(async (client) => {
+        // Kunci kontrak: status atau pembayaran bisa berubah sejak pengecekan awal
+        const c = (await client.query(
+          `SELECT id, room_id, status FROM tenancy_contracts WHERE id = $1 FOR UPDATE`,
+          [row.id]
+        )).rows[0];
+        if (!c || c.status !== 'active') return;
+        const stillOverdue = await client.query(
+          `SELECT 1 FROM invoices
+           WHERE contract_id = $1 AND status IN ('unpaid', 'pending') AND due_date < $2 LIMIT 1`,
+          [c.id, batasTelat]
+        );
+        if (stillOverdue.rows.length === 0) return;
+        const livePayment = await client.query(
+          `SELECT 1 FROM payments p
+           JOIN invoices i ON i.id = p.invoice_id
+           WHERE i.contract_id = $1 AND p.status = 'pending' AND p.expires_at > now() LIMIT 1`,
+          [c.id]
+        );
+        if (livePayment.rows.length > 0) return;
+        await client.query(
+          `UPDATE invoices SET status = 'cancelled', paid_at = NULL
+           WHERE contract_id = $1 AND status IN ('unpaid', 'pending')`,
+          [c.id]
+        );
+        await client.query(
+          `UPDATE tenancy_contracts SET status = 'terminated', terminated_at = now(), updated_at = now()
+           WHERE id = $1`,
+          [c.id]
+        );
+        await releaseRoom(client, c.room_id);
+        terminatedCount += 1;
+      });
+    } catch (err) {
+      console.error(`[job-harian] gagal mengakhiri kontrak menunggak #${row.id}:`, err.message);
+    }
+  }
 
   // Kontrak active dengan end_date sudah lewat dan tanpa invoice terbuka: completed, kamar dibebaskan
   const finished = (await pool.query(
@@ -77,7 +143,7 @@ async function runDailyBilling() {
     }
   }
 
-  return { issued, completed: completedCount };
+  return { issued, completed: completedCount, terminated: terminatedCount };
 }
 
 // Job 15 menit: payment pending yang kedaluwarsa jadi expire, invoice kembali unpaid

@@ -8,7 +8,7 @@ function startSchedulers() {
   cron.schedule('5 17 * * *', async () => {
     try {
       const hasil = await runDailyBilling();
-      console.log(`[job-harian] invoice terbit: ${hasil.issued}, kontrak selesai: ${hasil.completed}`);
+      console.log(`[job-harian] invoice terbit: ${hasil.issued}, kontrak selesai: ${hasil.completed}, kontrak diakhiri (menunggak): ${hasil.terminated}`);
     } catch (err) {
       console.error('[job-harian] gagal:', err.message);
     }
